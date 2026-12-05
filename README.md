@@ -24,7 +24,7 @@ Let an AI run commands on your servers over SSH, without ever handing it your cr
 
 1. Copy `gossh.example.json` to `gossh.json` and fill in your servers and a long random secret.
 2. Put your SSH keys in a `keys/` folder.
-3. Run `docker compose up -d --build`, or use the published image `ghcr.io/aaronburt/gossh-mcp:latest`.
+3. Run `docker compose up -d --build`, or use the published image `ghcr.io/aaronburt/gossh-mcp` (`latest`, or a pinned version such as `1.0`).
 4. Connect your AI client to `http://127.0.0.1:8080/` with the header `Authorization: Bearer <your secret>`.
 
 For Claude Code:
@@ -52,6 +52,10 @@ Commands time out after 60 seconds by default, and very long output is cut off, 
 ## Contributing
 
 Run `go test -cover ./...`. The project aims for 90%+ coverage.
+
+## Versions
+
+Versions are `MAJOR.MINOR`. Every merge to `main` publishes the next minor (`1.0`, `1.1`, ...) as an image tag and a git tag. To start a new major version, change the number in `VERSION`; the minor then restarts at 0.
 
 ## License
 
