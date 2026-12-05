@@ -46,6 +46,9 @@ Commands time out after 60 seconds by default, and very long output is cut off, 
 
 - **Treat the secret like a root password.** Anyone who has it can run whatever your SSH users can.
 - By default the port is only reachable from the machine it runs on. Add a reverse proxy with HTTPS if you need remote access.
+- A command that hits its time limit comes back with `timed_out: true` and whatever output it produced. The server then kills the command's process group on the remote host. Commands that start their own session (`setsid`, daemons) can survive, and the cleanup assumes a Linux-style `sh` and `kill` on the host.
+- If the AI client cancels a call, the command is stopped the same way. Merely dropping the HTTP connection does not cancel it, so it keeps running until it finishes or times out.
+- Output is treated as text. If it is cut at the size limit, it is cut on a character boundary, and any bytes that aren't valid UTF-8 show up as `\ufffd`.
 - Server identities are pinned in the config, so a swapped or spoofed server is refused.
 - Every command is logged exactly as the AI wrote it, with its login, exit code and timing. Credentials are never logged.
 

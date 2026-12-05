@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -15,9 +16,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -127,6 +131,7 @@ func serveConn(c net.Conn, sc *ssh.ServerConfig) {
 				r.Reply(true, nil)
 				cmd := string(r.Payload[4:])
 				p := exec.Command("sh", "-c", cmd)
+				p.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 				p.Stdout, p.Stderr = ch, ch.Stderr()
 				code := 0
 				if err := p.Run(); err != nil {
@@ -162,8 +167,9 @@ func TestExec(t *testing.T) {
 		t.Errorf("exit code: %+v %v", r, err)
 	}
 	start := time.Now()
-	if _, err = runSSH(ctx, l, "sleep 10", 1); err == nil || time.Since(start) > 5*time.Second {
-		t.Errorf("timeout not enforced: %v after %v", err, time.Since(start))
+	r, err = runSSH(ctx, l, "sleep 10", 1)
+	if err != nil || !r.TimedOut || time.Since(start) > 5*time.Second {
+		t.Errorf("timeout not reported: %+v %v after %v", r, err, time.Since(start))
 	}
 	r, err = runSSH(ctx, l, "head -c 3000000 /dev/zero", 10)
 	if err != nil || !r.Truncated || len(r.Stdout) != maxOutput {
@@ -266,5 +272,85 @@ func TestPinnedHostKeyTypes(t *testing.T) {
 		if err != nil || r.Stdout != "hi\n" {
 			t.Errorf("%s host key: %+v %v", kind, r, err)
 		}
+	}
+}
+
+func processAlive(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	end := bytes.LastIndexByte(b, ')')
+	return end >= 0 && end+2 < len(b) && b[end+2] != 'Z'
+}
+
+func processGone(pid int) bool {
+	for range 30 {
+		if !processAlive(pid) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
+func readPID(t *testing.T, path string) int {
+	t.Helper()
+	for range 30 {
+		if b, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(b)) != "" {
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			return pid
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("pid file never written")
+	return 0
+}
+
+func TestTimeoutWithBackgroundChildReportsTimeout(t *testing.T) {
+	l := testLogin(t)
+	r, err := runSSH(context.Background(), l, "sleep 10 & echo bg_open", 1)
+	if err != nil || !r.TimedOut || r.Stdout != "bg_open\n" {
+		t.Errorf("got %+v %v", r, err)
+	}
+}
+
+func TestTimeoutKeepsPartialOutput(t *testing.T) {
+	l := testLogin(t)
+	r, err := runSSH(context.Background(), l, "echo partial_out; echo partial_err >&2; sleep 20", 1)
+	if err != nil || !r.TimedOut || r.Stdout != "partial_out\n" || r.Stderr != "partial_err\n" {
+		t.Errorf("got %+v %v", r, err)
+	}
+}
+
+func TestTimeoutKillsRemoteProcesses(t *testing.T) {
+	l := testLogin(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := "sleep 30 & echo $! > " + pidFile + "; wait"
+	if r, err := runSSH(context.Background(), l, cmd, 1); err != nil || !r.TimedOut {
+		t.Fatalf("got %+v %v", r, err)
+	}
+	if pid := readPID(t, pidFile); !processGone(pid) {
+		syscall.Kill(pid, syscall.SIGKILL)
+		t.Errorf("remote process %d survived the timeout", pid)
+	}
+}
+
+func TestOutputCapKeepsRunesWhole(t *testing.T) {
+	l := testLogin(t)
+	r, err := runSSH(context.Background(), l, "yes € | tr -d '\\n' | head -c 1100000", 20)
+	if err != nil || !r.Truncated || !utf8.ValidString(r.Stdout) || strings.ContainsRune(r.Stdout, utf8.RuneError) {
+		t.Errorf("truncated=%v valid=%v len=%d err=%v", r.Truncated, utf8.ValidString(r.Stdout), len(r.Stdout), err)
+	}
+	if len(r.Stdout) > maxOutput || len(r.Stdout) < maxOutput-utf8.UTFMax {
+		t.Errorf("unexpected length %d", len(r.Stdout))
+	}
+}
+
+func TestCommandQuotingSurvivesWrapper(t *testing.T) {
+	l := testLogin(t)
+	r, err := runSSH(context.Background(), l, `printf '%s|' "it's" 'a"b' $((1+1)); echo $0 >/dev/null`, 5)
+	if err != nil || r.Stdout != "it's|a\"b|2|" || r.Stderr != "" {
+		t.Errorf("got %+v %v", r, err)
 	}
 }

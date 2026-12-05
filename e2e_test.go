@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -105,5 +108,35 @@ func TestConcurrencyCapQueues(t *testing.T) {
 	a, b := <-results, <-results
 	if max(a.QueuedSeconds, b.QueuedSeconds) < 0.5 {
 		t.Errorf("second command was not queued: %v %v", a.QueuedSeconds, b.QueuedSeconds)
+	}
+}
+
+func TestClientCancelKillsCommandAndFreesSlot(t *testing.T) {
+	l := testLogin(t)
+	l.Name = "box"
+	srv := httptest.NewServer(newHandler(&Config{Secret: "s", MaxConcurrent: 1, Logins: []Login{*l}}))
+	defer srv.Close()
+	cs, err := connect(t, srv.URL, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		cs.CallTool(ctx, &mcp.CallToolParams{Name: "exec", Arguments: map[string]any{"login": "box", "command": "sleep 30 & echo $! > " + pidFile + "; wait"}})
+	}()
+	pid := readPID(t, pidFile)
+	cancel()
+	if !processGone(pid) {
+		syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("remote process %d survived the cancel", pid)
+	}
+
+	start := time.Now()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "exec", Arguments: map[string]any{"login": "box", "command": "echo ok"}})
+	if err != nil || res.IsError || time.Since(start) > 5*time.Second {
+		t.Errorf("slot not freed: %v %v after %v", err, res, time.Since(start))
 	}
 }

@@ -8,7 +8,10 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -24,6 +27,7 @@ type ExecResult struct {
 	Stderr        string  `json:"stderr"`
 	ExitCode      int     `json:"exit_code"`
 	Truncated     bool    `json:"truncated"`
+	TimedOut      bool    `json:"timed_out"`
 	QueuedSeconds float64 `json:"queued_seconds"`
 }
 
@@ -37,11 +41,14 @@ func hostKeyAlgorithms(k ssh.PublicKey) []string {
 func errUnknownLogin(n string) error { return fmt.Errorf("unknown login %q", n) }
 
 type capBuffer struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	truncated bool
 }
 
 func (c *capBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	n := len(p)
 	if room := maxOutput - c.buf.Len(); n > room {
 		c.truncated = true
@@ -49,6 +56,58 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 	}
 	c.buf.Write(p)
 	return n, nil
+}
+
+func (c *capBuffer) snapshot() ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return bytes.Clone(c.buf.Bytes()), c.truncated
+}
+
+func splitPID(b []byte) (int, []byte) {
+	i := bytes.IndexByte(b, '\n')
+	if i < 0 {
+		return 0, b
+	}
+	pid, err := strconv.Atoi(string(b[:i]))
+	if err != nil || pid <= 0 {
+		return 0, b
+	}
+	return pid, b[i+1:]
+}
+
+func trimPartialRune(b []byte) []byte {
+	for range utf8.UTFMax {
+		if r, size := utf8.DecodeLastRune(b); r == utf8.RuneError && size <= 1 && len(b) > 0 {
+			b = b[:len(b)-1]
+			continue
+		}
+		break
+	}
+	return b
+}
+
+const wrapperScript = `if [ -r /proc/$$/stat ]; then read -r _ _ _ _ g _ </proc/$$/stat; else g=$$; fi; echo $g >&2; exec sh -c "$1"`
+
+func wrapCommand(command string) string {
+	return `sh -c '` + wrapperScript + `' sh '` + strings.ReplaceAll(command, `'`, `'\''`) + `'`
+}
+
+func killGroup(client *ssh.Client, pid int) {
+	sess, err := client.NewSession()
+	if err != nil {
+		return
+	}
+	defer sess.Close()
+	done := make(chan struct{})
+	go func() {
+		sess.Run(fmt.Sprintf("kill -s KILL -- -%d", pid))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
 }
 
 func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (ExecResult, error) {
@@ -86,9 +145,17 @@ func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (Exec
 		return ExecResult{}, fmt.Errorf("login %q: connect: %w", l.Name, err)
 	}
 	defer conn.Close()
-	go func() { <-ctx.Done(); conn.Close() }()
 
+	connected := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-connected:
+		}
+	}()
 	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cc)
+	close(connected)
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("login %q: ssh handshake: %w", l.Name, err)
 	}
@@ -102,18 +169,49 @@ func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (Exec
 
 	var stdout, stderr capBuffer
 	sess.Stdout, sess.Stderr = &stdout, &stderr
-	runErr := sess.Run(command)
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(wrapCommand(command)) }()
 
-	res := ExecResult{Stdout: stdout.buf.String(), Stderr: stderr.buf.String(), Truncated: stdout.truncated || stderr.truncated}
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		raw, _ := stderr.snapshot()
+		if pid, _ := splitPID(raw); pid > 0 {
+			killGroup(client, pid)
+		}
+		client.Close()
+		runErr = <-done
+	}
+
+	out, outTrunc := stdout.snapshot()
+	raw, errTrunc := stderr.snapshot()
+	_, errOut := splitPID(raw)
+	if outTrunc {
+		out = trimPartialRune(out)
+	}
+	if errTrunc {
+		errOut = trimPartialRune(errOut)
+	}
+	res := ExecResult{
+		Stdout:    string(out),
+		Stderr:    string(errOut),
+		Truncated: outTrunc || errTrunc,
+		TimedOut:  errors.Is(ctx.Err(), context.DeadlineExceeded),
+	}
+
 	var exitErr *ssh.ExitError
 	switch {
 	case runErr == nil:
 	case errors.As(runErr, &exitErr):
 		res.ExitCode = exitErr.ExitStatus()
 	case ctx.Err() != nil:
-		return res, fmt.Errorf("login %q: command timed out after %ds", l.Name, timeoutSec)
+		res.ExitCode = -1
 	default:
 		return res, fmt.Errorf("login %q: %w", l.Name, runErr)
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return res, fmt.Errorf("login %q: cancelled", l.Name)
 	}
 	return res, nil
 }
