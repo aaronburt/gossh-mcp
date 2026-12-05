@@ -24,7 +24,7 @@ Let an AI run commands on your servers over SSH, without ever handing it your cr
 
 1. Copy `gossh.example.json` to `gossh.json` and fill in your servers and a long random secret.
 2. Put your SSH keys in a `keys/` folder.
-3. Run `docker compose up -d --build`, or use the published image `ghcr.io/aaronburt/gossh-mcp:latest`.
+3. Run `docker compose up -d --build`, or use the published image `ghcr.io/aaronburt/gossh-mcp` (`latest`, or a pinned version such as `0.1.0`).
 4. Connect your AI client to `http://127.0.0.1:8080/` with the header `Authorization: Bearer <your secret>`.
 
 For Claude Code:
