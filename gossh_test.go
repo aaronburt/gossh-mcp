@@ -155,3 +155,68 @@ func TestWrongHostKeyRejected(t *testing.T) {
 		t.Error("connected despite host key mismatch")
 	}
 }
+
+func TestConfigErrors(t *testing.T) {
+	dir := t.TempDir()
+	write := func(s string) string {
+		p := filepath.Join(dir, "c.json")
+		os.WriteFile(p, []byte(s), 0o600)
+		return p
+	}
+	login := `{"name":"a","host":"h","user":"u","key_file":"k","host_key":"hk"}`
+	cases := map[string]string{
+		"missing file": filepath.Join(dir, "none.json"),
+		"bad json":     write(`{`),
+		"no logins":    write(`{"secret":"x","logins":[]}`),
+		"duplicate":    write(`{"secret":"x","logins":[` + login + `,` + login + `]}`),
+		"no name":      write(`{"secret":"x","logins":[{"host":"h"}]}`),
+	}
+	for name, path := range cases {
+		if _, err := loadConfig(path); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+	if _, ok := (&Config{Logins: []Login{{Name: "a"}}}).login("b"); ok {
+		t.Error("found nonexistent login")
+	}
+}
+
+func TestSSHSetupErrors(t *testing.T) {
+	good := testLogin(t)
+	ctx := context.Background()
+	mutate := map[string]func(l *Login){
+		"missing key file": func(l *Login) { l.KeyFile = filepath.Join(t.TempDir(), "none") },
+		"bad key": func(l *Login) {
+			p := filepath.Join(t.TempDir(), "bad")
+			os.WriteFile(p, []byte("not a key"), 0o600)
+			l.KeyFile = p
+		},
+		"bad host key": func(l *Login) { l.HostKey = "garbage" },
+		"unreachable":  func(l *Login) { l.Port = 1 },
+		"auth rejected": func(l *Login) {
+			_, priv, _ := ed25519.GenerateKey(rand.Reader)
+			blk, _ := ssh.MarshalPrivateKey(priv, "")
+			p := filepath.Join(t.TempDir(), "other")
+			os.WriteFile(p, pem.EncodeToMemory(blk), 0o600)
+			l.KeyFile = p
+		},
+	}
+	for name, m := range mutate {
+		l := *good
+		m(&l)
+		if _, err := runSSH(ctx, &l, "echo hi", 5); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestRun(t *testing.T) {
+	if err := run([]string{filepath.Join(t.TempDir(), "none.json")}); err == nil {
+		t.Error("expected error for missing config")
+	}
+	p := filepath.Join(t.TempDir(), "c.json")
+	os.WriteFile(p, []byte(`{"listen":"256.0.0.1:1","secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":"k","host_key":"hk"}]}`), 0o600)
+	if err := run([]string{p}); err == nil {
+		t.Error("expected listen error")
+	}
+}

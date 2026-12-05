@@ -54,5 +54,5 @@ claude mcp add --transport http gossh http://127.0.0.1:8080/ --header "Authoriza
 ## Test
 
 ```
-go test ./...
+go test -cover ./...   # soft target: 90%+ coverage
 ```
