@@ -61,6 +61,8 @@ func TestBearerAuth(t *testing.T) {
 	}
 }
 
+var serverShell = "/bin/bash"
+
 func testSSHServer(t *testing.T) (addr string, clientKeyFile string, hostKey string) {
 	t.Helper()
 	addr, clientKeyFile, hostKeys := startSSHServer(t)
@@ -132,6 +134,14 @@ func serveConn(c net.Conn, sc *ssh.ServerConfig) {
 				cmd := string(r.Payload[4:])
 				p := exec.Command("sh", "-c", cmd)
 				p.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+				for _, e := range os.Environ() {
+					if !strings.HasPrefix(e, "SHELL=") {
+						p.Env = append(p.Env, e)
+					}
+				}
+				if serverShell != "" {
+					p.Env = append(p.Env, "SHELL="+serverShell)
+				}
 				p.Stdout, p.Stderr = ch, ch.Stderr()
 				code := 0
 				if err := p.Run(); err != nil {
@@ -352,5 +362,47 @@ func TestCommandQuotingSurvivesWrapper(t *testing.T) {
 	r, err := runSSH(context.Background(), l, `printf '%s|' "it's" 'a"b' $((1+1)); echo $0 >/dev/null`, 5)
 	if err != nil || r.Stdout != "it's|a\"b|2|" || r.Stderr != "" {
 		t.Errorf("got %+v %v", r, err)
+	}
+}
+
+func TestRunsUnderLoginShell(t *testing.T) {
+	l := testLogin(t)
+	r, err := runSSH(context.Background(), l, `[[ 1 == 1 ]] && echo ok; echo ${BASH_VERSION:+bash}`, 5)
+	if err != nil || r.Stdout != "ok\nbash\n" || r.Stderr != "" {
+		t.Errorf("login shell not used: %+v %v", r, err)
+	}
+
+	serverShell = ""
+	defer func() { serverShell = "/bin/bash" }()
+	r, err = runSSH(context.Background(), l, `echo ${BASH_VERSION:-none}`, 5)
+	if err != nil || r.Stdout != "none\n" {
+		t.Errorf("fallback to sh failed: %+v %v", r, err)
+	}
+}
+
+func TestStderrCapIgnoresWrapperLine(t *testing.T) {
+	l := testLogin(t)
+	r, err := runSSH(context.Background(), l, "head -c 1048576 /dev/zero | tr '\\0' x >&2", 20)
+	if err != nil || r.Truncated || len(r.Stderr) != maxOutput {
+		t.Errorf("exact cap: truncated=%v len=%d err=%v", r.Truncated, len(r.Stderr), err)
+	}
+	r, err = runSSH(context.Background(), l, "head -c 1048577 /dev/zero | tr '\\0' x >&2", 20)
+	if err != nil || !r.Truncated || len(r.Stderr) != maxOutput {
+		t.Errorf("over cap: truncated=%v len=%d err=%v", r.Truncated, len(r.Stderr), err)
+	}
+}
+
+func TestCapBufferKeepsNonPIDFirstLine(t *testing.T) {
+	c := capBuffer{wantPID: true}
+	c.Write([]byte("sh: boom\nmore\n"))
+	out, _ := c.snapshot()
+	if string(out) != "sh: boom\nmore\n" || c.groupID() != 0 {
+		t.Errorf("got %q pid=%d", out, c.groupID())
+	}
+	d := capBuffer{wantPID: true}
+	d.Write([]byte("12"))
+	d.Write([]byte("34\nhi"))
+	if out, _ := d.snapshot(); string(out) != "hi" || d.groupID() != 1234 {
+		t.Errorf("got %q pid=%d", out, d.groupID())
 	}
 }

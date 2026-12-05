@@ -44,13 +44,34 @@ type capBuffer struct {
 	mu        sync.Mutex
 	buf       bytes.Buffer
 	truncated bool
+	wantPID   bool
+	pidDone   bool
+	head      []byte
+	pid       int
 }
 
 func (c *capBuffer) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := len(p)
-	if room := maxOutput - c.buf.Len(); n > room {
+	if c.wantPID && !c.pidDone {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			c.head = append(c.head, p...)
+			return n, nil
+		}
+		c.head = append(c.head, p[:i]...)
+		c.pidDone = true
+		if pid, err := strconv.Atoi(string(c.head)); err == nil && pid > 0 {
+			c.pid = pid
+		} else {
+			c.buf.Write(c.head)
+			c.buf.WriteByte('\n')
+		}
+		c.head = nil
+		p = p[i+1:]
+	}
+	if room := maxOutput - c.buf.Len(); len(p) > room {
 		c.truncated = true
 		p = p[:max(room, 0)]
 	}
@@ -61,19 +82,17 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 func (c *capBuffer) snapshot() ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return bytes.Clone(c.buf.Bytes()), c.truncated
+	b := bytes.Clone(c.buf.Bytes())
+	if c.wantPID && !c.pidDone {
+		b = append(b, c.head...)
+	}
+	return b, c.truncated
 }
 
-func splitPID(b []byte) (int, []byte) {
-	i := bytes.IndexByte(b, '\n')
-	if i < 0 {
-		return 0, b
-	}
-	pid, err := strconv.Atoi(string(b[:i]))
-	if err != nil || pid <= 0 {
-		return 0, b
-	}
-	return pid, b[i+1:]
+func (c *capBuffer) groupID() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pid
 }
 
 func trimPartialRune(b []byte) []byte {
@@ -87,7 +106,7 @@ func trimPartialRune(b []byte) []byte {
 	return b
 }
 
-const wrapperScript = `if [ -r /proc/$$/stat ]; then read -r _ _ _ _ g _ </proc/$$/stat; else g=$$; fi; echo $g >&2; exec sh -c "$1"`
+const wrapperScript = `if [ -r /proc/$$/stat ]; then read -r _ _ _ _ g _ </proc/$$/stat; else g=$$; fi; echo $g >&2; exec "${SHELL:-sh}" -c "$1"`
 
 func wrapCommand(command string) string {
 	return `sh -c '` + wrapperScript + `' sh '` + strings.ReplaceAll(command, `'`, `'\''`) + `'`
@@ -167,7 +186,8 @@ func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (Exec
 	}
 	defer sess.Close()
 
-	var stdout, stderr capBuffer
+	var stdout capBuffer
+	stderr := capBuffer{wantPID: true}
 	sess.Stdout, sess.Stderr = &stdout, &stderr
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(wrapCommand(command)) }()
@@ -176,8 +196,7 @@ func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (Exec
 	select {
 	case runErr = <-done:
 	case <-ctx.Done():
-		raw, _ := stderr.snapshot()
-		if pid, _ := splitPID(raw); pid > 0 {
+		if pid := stderr.groupID(); pid > 0 {
 			killGroup(client, pid)
 		}
 		client.Close()
@@ -185,8 +204,7 @@ func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (Exec
 	}
 
 	out, outTrunc := stdout.snapshot()
-	raw, errTrunc := stderr.snapshot()
-	_, errOut := splitPID(raw)
+	errOut, errTrunc := stderr.snapshot()
 	if outTrunc {
 		out = trimPartialRune(out)
 	}

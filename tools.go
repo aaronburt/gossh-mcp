@@ -38,7 +38,7 @@ func addTools(s *mcp.Server, cfg *Config) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "exec",
-		Description: "Run a shell command on a login over SSH. Returns stdout, stderr and the exit code.",
+		Description: "Run a shell command on a login over SSH, using that user's login shell. Returns stdout, stderr and exit_code. If the command runs past its timeout, the result has timed_out: true (it is not reported as an error), with whatever output it produced, so always check timed_out. Output over 1 MiB per stream is cut and truncated is true.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in execIn) (*mcp.CallToolResult, ExecResult, error) {
 		l, ok := cfg.login(in.Login)
 		if !ok {
