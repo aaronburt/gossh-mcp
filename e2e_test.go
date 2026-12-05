@@ -79,3 +79,31 @@ func TestEndToEnd(t *testing.T) {
 		t.Error("unknown login did not error")
 	}
 }
+
+func TestConcurrencyCapQueues(t *testing.T) {
+	l := testLogin(t)
+	l.Name = "box"
+	srv := httptest.NewServer(newHandler(&Config{Secret: "s", MaxConcurrent: 1, Logins: []Login{*l}}))
+	defer srv.Close()
+	cs, err := connect(t, srv.URL, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	results := make(chan ExecResult, 2)
+	for range 2 {
+		go func() {
+			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "exec", Arguments: map[string]any{"login": "box", "command": "sleep 1"}})
+			var out ExecResult
+			if err == nil {
+				json.Unmarshal([]byte(resultText(t, res)), &out)
+			}
+			results <- out
+		}()
+	}
+	a, b := <-results, <-results
+	if max(a.QueuedSeconds, b.QueuedSeconds) < 0.5 {
+		t.Errorf("second command was not queued: %v %v", a.QueuedSeconds, b.QueuedSeconds)
+	}
+}

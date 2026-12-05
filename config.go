@@ -20,9 +20,10 @@ type Login struct {
 }
 
 type Config struct {
-	Listen string  `json:"listen"`
-	Secret string  `json:"secret"`
-	Logins []Login `json:"logins"`
+	Listen        string  `json:"listen"`
+	Secret        string  `json:"secret"`
+	MaxConcurrent int     `json:"max_concurrent,omitempty"`
+	Logins        []Login `json:"logins"`
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -38,6 +39,12 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if c.Listen == "" {
 		c.Listen = "127.0.0.1:8080"
+	}
+	if c.MaxConcurrent < 0 {
+		return nil, fmt.Errorf("config: max_concurrent must not be negative")
+	}
+	if c.MaxConcurrent == 0 {
+		c.MaxConcurrent = 10
 	}
 	if c.Secret == "" {
 		return nil, fmt.Errorf("config: secret must not be empty")

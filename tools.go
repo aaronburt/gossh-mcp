@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -23,6 +24,7 @@ type execIn struct {
 }
 
 func addTools(s *mcp.Server, cfg *Config) {
+	slots := make(chan struct{}, max(cfg.MaxConcurrent, 1))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_logins",
 		Description: "List the SSH logins available to run commands on.",
@@ -42,8 +44,19 @@ func addTools(s *mcp.Server, cfg *Config) {
 		if !ok {
 			return nil, ExecResult{}, errUnknownLogin(in.Login)
 		}
+		log.Printf("exec start login=%s cmd=%q", l.Name, in.Command)
+		queuedAt := time.Now()
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ExecResult{}, ctx.Err()
+		}
+		defer func() { <-slots }()
+		queued := time.Since(queuedAt)
+		start := time.Now()
 		res, err := runSSH(ctx, l, in.Command, in.TimeoutSeconds)
-		log.Printf("exec login=%s exit=%d err=%v cmd=%q", l.Name, res.ExitCode, err, in.Command)
+		res.QueuedSeconds = queued.Seconds()
+		log.Printf("exec done login=%s exit=%d err=%v queued=%s took=%s cmd=%q", l.Name, res.ExitCode, err, queued.Round(time.Millisecond), time.Since(start).Round(time.Millisecond), in.Command)
 		return nil, res, err
 	})
 }

@@ -20,10 +20,11 @@ const (
 )
 
 type ExecResult struct {
-	Stdout    string `json:"stdout"`
-	Stderr    string `json:"stderr"`
-	ExitCode  int    `json:"exit_code"`
-	Truncated bool   `json:"truncated"`
+	Stdout        string  `json:"stdout"`
+	Stderr        string  `json:"stderr"`
+	ExitCode      int     `json:"exit_code"`
+	Truncated     bool    `json:"truncated"`
+	QueuedSeconds float64 `json:"queued_seconds"`
 }
 
 func errUnknownLogin(n string) error { return fmt.Errorf("unknown login %q", n) }

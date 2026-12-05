@@ -167,6 +167,7 @@ func TestConfigErrors(t *testing.T) {
 	}
 	login := `{"name":"a","host":"h","user":"u","key_file":"k","host_key":"hk"}`
 	_, goodKey, _ := testSSHServer(t)
+	negative := write(`{"secret":"x","max_concurrent":-1,"logins":[` + login + `]}`)
 	badKey := filepath.Join(dir, "bad")
 	os.WriteFile(badKey, []byte("not a key"), 0o600)
 	cases := map[string]string{
@@ -175,6 +176,7 @@ func TestConfigErrors(t *testing.T) {
 		"no logins":     write(`{"secret":"x","logins":[]}`),
 		"duplicate":     write(`{"secret":"x","logins":[` + login + `,` + login + `]}`),
 		"no name":       write(`{"secret":"x","logins":[{"host":"h"}]}`),
+		"negative cap":  negative,
 		"unknown field": write(`{"secret":"x","typo":1,"logins":[` + login + `]}`),
 		"missing key":   write(`{"secret":"x","logins":[` + login + `]}`),
 		"bad port":      write(`{"secret":"x","logins":[{"name":"a","port":70000,"host":"h","user":"u","key_file":"k","host_key":"hk"}]}`),
