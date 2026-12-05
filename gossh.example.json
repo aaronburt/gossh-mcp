@@ -1,0 +1,15 @@
+{
+  "listen": "0.0.0.0:8080",
+  "secret": "change-me-to-a-long-random-string",
+  "logins": [
+    {
+      "name": "web1",
+      "description": "Web server, deploy user",
+      "host": "10.0.0.5",
+      "port": 22,
+      "user": "deploy",
+      "key_file": "/keys/web1",
+      "host_key": "ssh-ed25519 AAAA...paste the server's public host key (ssh-keyscan -t ed25519 host)"
+    }
+  ]
+}
