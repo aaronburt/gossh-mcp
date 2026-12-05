@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+
+	"golang.org/x/crypto/ssh"
 )
 
 type Login struct {
@@ -28,7 +31,9 @@ func loadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	var c Config
-	if err := json.Unmarshal(b, &c); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if c.Listen == "" {
@@ -53,6 +58,19 @@ func loadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("config: duplicate login %q", l.Name)
 		case l.Host == "", l.User == "", l.KeyFile == "", l.HostKey == "":
 			return nil, fmt.Errorf("config: login %q needs host, user, key_file and host_key", l.Name)
+		}
+		if l.Port < 1 || l.Port > 65535 {
+			return nil, fmt.Errorf("config: login %q has invalid port %d", l.Name, l.Port)
+		}
+		keyBytes, err := os.ReadFile(l.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("config: login %q: %w", l.Name, err)
+		}
+		if _, err := ssh.ParsePrivateKey(keyBytes); err != nil {
+			return nil, fmt.Errorf("config: login %q: invalid key_file: %w", l.Name, err)
+		}
+		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(l.HostKey)); err != nil {
+			return nil, fmt.Errorf("config: login %q: invalid host_key: %w", l.Name, err)
 		}
 		seen[l.Name] = true
 	}

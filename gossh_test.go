@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,8 @@ func TestConfigValidation(t *testing.T) {
 	if _, err := loadConfig(write(`{"secret":"x","logins":[{"name":"a"}]}`)); err == nil {
 		t.Error("incomplete login accepted")
 	}
-	ok := `{"secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":"k","host_key":"hk"}]}`
+	_, key, hk := testSSHServer(t)
+	ok := fmt.Sprintf(`{"secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":%q,"host_key":%q}]}`, key, hk)
 	c, err := loadConfig(write(ok))
 	if err != nil || c.Logins[0].Port != 22 || c.Listen != "127.0.0.1:8080" {
 		t.Errorf("defaults wrong: %v %+v", err, c)
@@ -164,12 +166,20 @@ func TestConfigErrors(t *testing.T) {
 		return p
 	}
 	login := `{"name":"a","host":"h","user":"u","key_file":"k","host_key":"hk"}`
+	_, goodKey, _ := testSSHServer(t)
+	badKey := filepath.Join(dir, "bad")
+	os.WriteFile(badKey, []byte("not a key"), 0o600)
 	cases := map[string]string{
-		"missing file": filepath.Join(dir, "none.json"),
-		"bad json":     write(`{`),
-		"no logins":    write(`{"secret":"x","logins":[]}`),
-		"duplicate":    write(`{"secret":"x","logins":[` + login + `,` + login + `]}`),
-		"no name":      write(`{"secret":"x","logins":[{"host":"h"}]}`),
+		"missing file":  filepath.Join(dir, "none.json"),
+		"bad json":      write(`{`),
+		"no logins":     write(`{"secret":"x","logins":[]}`),
+		"duplicate":     write(`{"secret":"x","logins":[` + login + `,` + login + `]}`),
+		"no name":       write(`{"secret":"x","logins":[{"host":"h"}]}`),
+		"unknown field": write(`{"secret":"x","typo":1,"logins":[` + login + `]}`),
+		"missing key":   write(`{"secret":"x","logins":[` + login + `]}`),
+		"bad port":      write(`{"secret":"x","logins":[{"name":"a","port":70000,"host":"h","user":"u","key_file":"k","host_key":"hk"}]}`),
+		"bad key file":  write(fmt.Sprintf(`{"secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":%q,"host_key":"hk"}]}`, badKey)),
+		"bad host key":  write(fmt.Sprintf(`{"secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":%q,"host_key":"garbage"}]}`, goodKey)),
 	}
 	for name, path := range cases {
 		if _, err := loadConfig(path); err == nil {
@@ -215,7 +225,8 @@ func TestRun(t *testing.T) {
 		t.Error("expected error for missing config")
 	}
 	p := filepath.Join(t.TempDir(), "c.json")
-	os.WriteFile(p, []byte(`{"listen":"256.0.0.1:1","secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":"k","host_key":"hk"}]}`), 0o600)
+	_, key, hk := testSSHServer(t)
+	os.WriteFile(p, []byte(fmt.Sprintf(`{"listen":"256.0.0.1:1","secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":%q,"host_key":%q}]}`, key, hk)), 0o600)
 	if err := run([]string{p}); err == nil {
 		t.Error("expected listen error")
 	}
