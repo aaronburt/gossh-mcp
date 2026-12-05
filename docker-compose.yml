@@ -1,0 +1,10 @@
+services:
+  gossh-mcp:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # loopback only on the host
+    read_only: true
+    volumes:
+      - ./gossh.json:/config/gossh.json:ro
+      - ./keys:/keys:ro
