@@ -1,58 +1,53 @@
 # gossh-mcp
 
-A small MCP server that lets an AI run shell commands over SSH on a fixed list of logins.
-The server holds all credentials. The AI only sees login names and two tools:
+![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6f42c1)
+![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+![Coverage target](https://img.shields.io/badge/coverage%20target-90%25%2B-brightgreen)
 
-- `list_logins` returns the login names and descriptions.
-- `exec(login, command, timeout_seconds?)` returns `stdout`, `stderr`, `exit_code` and `truncated`.
+Let an AI run commands on your servers over SSH, without ever handing it your credentials.
 
-There is no command filtering. What a command can do is decided by the SSH user's own permissions on the remote host.
+## What it does
 
-## Config
+- You list the servers the AI may use in one config file.
+- The AI sees only their names and can run commands on them.
+- Keys and secrets stay inside gossh-mcp and are never shown to the AI.
 
-Everything lives in one JSON file (see `gossh.example.json`). It is the only input.
+## Why it's simple
 
-| Field | Meaning |
+- **One config file** holds everything.
+- **One secret** controls which clients can connect.
+- **No command filtering.** The SSH user's own permissions on the server decide what can run. Give the AI a limited user if you want it limited.
+
+## Quick start
+
+1. Copy `gossh.example.json` to `gossh.json` and fill in your servers and a long random secret.
+2. Put your SSH keys in a `keys/` folder.
+3. Run `docker compose up -d --build`.
+4. Connect your AI client to `http://127.0.0.1:8080/` with the header `Authorization: Bearer <your secret>`.
+
+For Claude Code:
+
+```
+claude mcp add --transport http gossh http://127.0.0.1:8080/ --header "Authorization: Bearer <your secret>"
+```
+
+## What the AI can do
+
+| Tool | Purpose |
 |---|---|
-| `listen` | Address to listen on. Default `127.0.0.1:8080`. Use `0.0.0.0:8080` inside Docker. |
-| `secret` | Bearer secret clients must send. Required. |
-| `logins[].name` | Name the AI uses. |
-| `logins[].host`, `port`, `user` | SSH target. Port defaults to 22. |
-| `logins[].key_file` | Path to the private key (no passphrase). |
-| `logins[].host_key` | The server's public host key, pinned. Get it with `ssh-keyscan -t ed25519 host`. |
+| `list_logins` | See which servers are available. |
+| `exec` | Run a command on one of them and get back the output and exit code. |
 
-Keep the file's permissions tight, since it holds the secret.
+Commands time out after 60 seconds by default, and very long output is cut off, so a runaway command can't hang the server.
 
-## Run
+## Good to know
 
-```
-docker compose up -d --build
-```
+- **Treat the secret like a root password.** Anyone who has it can run whatever your SSH users can.
+- By default the port is only reachable from the machine it runs on. Add a reverse proxy with HTTPS if you need remote access.
+- Server identities are pinned in the config, so a swapped or spoofed server is refused.
+- Every command is logged, never any credentials.
 
-The compose file publishes the port on host loopback only (`127.0.0.1:8080`). Put a reverse proxy with TLS in front if you need remote access.
+## Contributing
 
-Without Docker: `go run . ./gossh.json`.
-
-## Client setup
-
-Endpoint: `http://127.0.0.1:8080/` (Streamable HTTP). Send `Authorization: Bearer <secret>`.
-
-Claude Code:
-
-```
-claude mcp add --transport http gossh http://127.0.0.1:8080/ --header "Authorization: Bearer <secret>"
-```
-
-## Behaviour
-
-- Each `exec` opens a fresh SSH connection and a fresh channel, so no shell state carries between calls.
-- Default timeout 60s, maximum 600s. Output is capped at 1 MiB per stream, with `truncated` set when it is cut.
-- Host keys are pinned per login. A mismatch refuses the connection.
-- Each call is logged to stdout (login, command, exit code). Credentials are never logged.
-- Anyone with the secret can run any command the SSH users can. Treat it like a root credential.
-
-## Test
-
-```
-go test -cover ./...   # soft target: 90%+ coverage
-```
+Run `go test -cover ./...`. The project aims for 90%+ coverage.
