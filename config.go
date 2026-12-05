@@ -6,7 +6,6 @@ import (
 	"os"
 )
 
-// Login is one SSH endpoint the AI may use. Credentials never leave the server.
 type Login struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -14,10 +13,9 @@ type Login struct {
 	Port        int    `json:"port,omitempty"`
 	User        string `json:"user"`
 	KeyFile     string `json:"key_file"`
-	HostKey     string `json:"host_key"` // authorized_keys format, e.g. "ssh-ed25519 AAAA..."
+	HostKey     string `json:"host_key"`
 }
 
-// Config is the single config file holding everything.
 type Config struct {
 	Listen string  `json:"listen"`
 	Secret string  `json:"secret"`

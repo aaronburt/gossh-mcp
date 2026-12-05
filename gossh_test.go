@@ -52,7 +52,6 @@ func TestBearerAuth(t *testing.T) {
 	}
 }
 
-// testSSHServer accepts one key and "runs" commands via the local shell.
 func testSSHServer(t *testing.T) (addr string, clientKeyFile string, hostKey string) {
 	t.Helper()
 	_, hpriv, _ := ed25519.GenerateKey(rand.Reader)

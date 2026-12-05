@@ -16,7 +16,7 @@ import (
 const (
 	defaultTimeout = 60
 	maxTimeout     = 600
-	maxOutput      = 1 << 20 // 1 MiB per stream
+	maxOutput      = 1 << 20
 )
 
 type ExecResult struct {
@@ -28,7 +28,6 @@ type ExecResult struct {
 
 func errUnknownLogin(n string) error { return fmt.Errorf("unknown login %q", n) }
 
-// capBuffer keeps at most maxOutput bytes and notes if anything was dropped.
 type capBuffer struct {
 	buf       bytes.Buffer
 	truncated bool
@@ -41,10 +40,9 @@ func (c *capBuffer) Write(p []byte) (int, error) {
 		p = p[:max(room, 0)]
 	}
 	c.buf.Write(p)
-	return n, nil // report a full write so the session keeps draining
+	return n, nil
 }
 
-// runSSH opens a fresh connection, runs one command and closes everything.
 func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (ExecResult, error) {
 	if timeoutSec <= 0 {
 		timeoutSec = defaultTimeout
@@ -79,7 +77,6 @@ func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (Exec
 		return ExecResult{}, fmt.Errorf("login %q: connect: %w", l.Name, err)
 	}
 	defer conn.Close()
-	// Closing the conn on ctx expiry aborts handshake and running command alike.
 	go func() { <-ctx.Done(); conn.Close() }()
 
 	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cc)

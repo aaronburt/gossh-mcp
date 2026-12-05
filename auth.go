@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// bearerAuth rejects any request without "Authorization: Bearer <secret>".
 func bearerAuth(secret string, next http.Handler) http.Handler {
 	want := sha256.Sum256([]byte(secret))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
