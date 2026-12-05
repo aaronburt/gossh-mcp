@@ -27,6 +27,13 @@ type ExecResult struct {
 	QueuedSeconds float64 `json:"queued_seconds"`
 }
 
+func hostKeyAlgorithms(k ssh.PublicKey) []string {
+	if k.Type() == ssh.KeyAlgoRSA {
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	}
+	return []string{k.Type()}
+}
+
 func errUnknownLogin(n string) error { return fmt.Errorf("unknown login %q", n) }
 
 type capBuffer struct {
@@ -66,10 +73,11 @@ func runSSH(ctx context.Context, l *Login, command string, timeoutSec int) (Exec
 	}
 
 	cc := &ssh.ClientConfig{
-		User:            l.User,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.FixedHostKey(hostKey),
-		Timeout:         15 * time.Second,
+		User:              l.User,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback:   ssh.FixedHostKey(hostKey),
+		HostKeyAlgorithms: hostKeyAlgorithms(hostKey),
+		Timeout:           15 * time.Second,
 	}
 	addr := net.JoinHostPort(l.Host, strconv.Itoa(l.Port))
 	var d net.Dialer

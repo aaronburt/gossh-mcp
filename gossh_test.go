@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/pem"
 	"fmt"
 	"net"
@@ -56,8 +59,18 @@ func TestBearerAuth(t *testing.T) {
 
 func testSSHServer(t *testing.T) (addr string, clientKeyFile string, hostKey string) {
 	t.Helper()
+	addr, clientKeyFile, hostKeys := startSSHServer(t)
+	return addr, clientKeyFile, hostKeys["ed25519"]
+}
+
+func startSSHServer(t *testing.T) (addr string, clientKeyFile string, hostKeys map[string]string) {
+	t.Helper()
 	_, hpriv, _ := ed25519.GenerateKey(rand.Reader)
 	hsigner, _ := ssh.NewSignerFromKey(hpriv)
+	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecSigner, _ := ssh.NewSignerFromKey(ecKey)
+	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+	rsaSigner, _ := ssh.NewSignerFromKey(rsaKey)
 	cpub, cpriv, _ := ed25519.GenerateKey(rand.Reader)
 	cs, _ := ssh.NewPublicKey(cpub)
 	blk, _ := ssh.MarshalPrivateKey(cpriv, "")
@@ -70,7 +83,9 @@ func testSSHServer(t *testing.T) (addr string, clientKeyFile string, hostKey str
 		}
 		return nil, os.ErrPermission
 	}}
+	sc.AddHostKey(ecSigner)
 	sc.AddHostKey(hsigner)
+	sc.AddHostKey(rsaSigner)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +100,14 @@ func testSSHServer(t *testing.T) (addr string, clientKeyFile string, hostKey str
 			go serveConn(c, sc)
 		}
 	}()
-	return ln.Addr().String(), clientKeyFile, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hsigner.PublicKey())))
+	authorized := func(k ssh.Signer) string {
+		return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k.PublicKey())))
+	}
+	return ln.Addr().String(), clientKeyFile, map[string]string{
+		"ed25519": authorized(hsigner),
+		"ecdsa":   authorized(ecSigner),
+		"rsa":     authorized(rsaSigner),
+	}
 }
 
 func serveConn(c net.Conn, sc *ssh.ServerConfig) {
@@ -231,5 +253,18 @@ func TestRun(t *testing.T) {
 	os.WriteFile(p, []byte(fmt.Sprintf(`{"listen":"256.0.0.1:1","secret":"x","logins":[{"name":"a","host":"h","user":"u","key_file":%q,"host_key":%q}]}`, key, hk)), 0o600)
 	if err := run([]string{p}); err == nil {
 		t.Error("expected listen error")
+	}
+}
+
+func TestPinnedHostKeyTypes(t *testing.T) {
+	addr, key, hostKeys := startSSHServer(t)
+	host, port, _ := net.SplitHostPort(addr)
+	p, _ := net.LookupPort("tcp", port)
+	for kind, hk := range hostKeys {
+		l := &Login{Name: "t", Host: host, Port: p, User: "u", KeyFile: key, HostKey: hk}
+		r, err := runSSH(context.Background(), l, "echo hi", 5)
+		if err != nil || r.Stdout != "hi\n" {
+			t.Errorf("%s host key: %+v %v", kind, r, err)
+		}
 	}
 }
