@@ -3,7 +3,7 @@ module github.com/aaronburt/gossh-mcp
 go 1.26.0
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/crypto v0.60.0
 )
 
